@@ -12,6 +12,7 @@
     ],
     "additionalDirectories": [
       "~/workspace/vault",
+      "~/workspace/work-vault",
       "~/workspace/repos-workspaces"
     ]
   },
@@ -40,6 +41,7 @@
     "filesystem": {
       "allowWrite": [
         "~/workspace/vault",
+        "~/workspace/work-vault",
         "~/workspace/repos-workspaces"
       ]
     }

@@ -1,14 +1,24 @@
 ---
 name: vault
 description: >-
-  Guidelines for adding new pages and content to Jamie's Obsidian vault. The
-  vault may be at `~/workspace/vault`, `~/Documents/Obsidian Vault`, or another
-  path — use when creating or editing vault pages outside the daily worklog.
+  Guidelines for adding new pages and content to Jamie's Obsidian vaults: the
+  personal vault (`~/workspace/vault`, synced to personal devices) and the work
+  vault (`~/workspace/work-vault`, work laptop only). Use when creating or
+  editing vault pages outside the daily worklog.
 ---
 
 # Vault
 
-Use this skill when creating or editing pages in `~/workspace/vault`.
+Use this skill when creating or editing pages in `~/workspace/vault` (personal)
+or `~/workspace/work-vault` (work).
+
+## Which vault
+
+The personal vault syncs to Jamie's non-work devices through Obsidian Sync.
+Anything about work (SALP, its code, systems, people, counterparties, positions
+or numbers) goes in the work vault, which stays on the work laptop. Never put
+work content in the personal vault, and never copy work notes across. Each
+vault's AGENTS.md has its own rules.
 
 ## New pages
 

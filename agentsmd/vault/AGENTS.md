@@ -1,4 +1,10 @@
-This is an Obsidian vault containing personal notes, writing, project planning, and a daily worklog. It is not a software project — there are no build tools, tests, or linters.
+This is Jamie's personal Obsidian vault: personal notes, writing, the daily journal, and a personal worklog. It is not a software project — there are no build tools, tests, or linters.
+
+## Work content never goes here
+
+This vault syncs to Jamie's non-work devices through Obsidian Sync. Work content lives in the work vault at `~/workspace/work-vault`, which stays on the work laptop: project notes, the work worklog, work todos, and anything about SALP, its code, systems, people, counterparties, positions or numbers. Never write work content into this vault, even when the conversation started here, and never copy or link it back in. `worklog-append` writes to the work vault unless given `--personal`, and refuses to fall back here while `.work-vault-required` exists at this vault's root; don't remove that file.
+
+The one exception is Jamie's own words: if he writes about work in this vault's `## Journal`, leave it verbatim.
 
 ## Structure
 
@@ -25,7 +31,7 @@ Save the returned text verbatim. Do not re-polish it afterwards; that is how the
 
 ### Where it applies
 
-- **Standalone prose pages** you drafted: `writing/`, `snippets/`, `personal/`, `links/`, project notes, and research dumps filed anywhere outside the directories excluded below.
+- **Standalone prose pages** you drafted: `writing/`, `snippets/`, `personal/`, `links/`, and research dumps filed anywhere outside the directories excluded below.
 
 `## Worklog` entries are exempt: they're high-volume and short, so the pass costs more than it fixes. Write them in the worklog register and append with `worklog-append`.
 
@@ -50,9 +56,9 @@ If `agy` is unavailable, save the prose as written and say so. Never substitute 
 
 ### daily
 
-This contains the daily journal and worklog. Each entry is a collaborative document built up over the course of the day between the agent and Jamie. Two sections have opposite ownership rules:
+This contains the daily journal and the personal worklog. Each entry is a collaborative document built up over the course of the day between the agent and Jamie. The work side of each day (project moves, work todos, the work worklog) is a note of the same name in `~/workspace/work-vault/daily/`. Here, `## Todos` holds only `#life` and `#side-projects` items. Two sections have opposite ownership rules:
 
-- **`## Worklog`** is the machine layer: agent-written records of what got done. When adding worklog entries or todos, feel free to clean up, embellish, expand, or simplify what Jamie says so that it reads well and is in keeping with the [[STYLEGUIDE]]. His instructions will often be brief or sloppy shorthand — use your judgement to turn them into clear, well-written entries.
+- **`## Worklog`** is the machine layer: agent-written records of personal things that got done, appended with `worklog-append --personal`. When adding worklog entries or todos, feel free to clean up, embellish, expand, or simplify what Jamie says so that it reads well and is in keeping with the [[STYLEGUIDE]]. His instructions will often be brief or sloppy shorthand — use your judgement to turn them into clear, well-written entries.
 - **`## Journal`** is the human layer: Jamie's own thinking in his own words. Entries here are timestamped and **verbatim** — never paraphrase, polish, embellish, or expand them. The value of the Journal is that Jamie generated the words himself; smoothing them destroys the point. The embellish-freely rule above applies to Worklog and Todos only.
 
 I may ask you to do a number of things:
@@ -63,6 +69,10 @@ I may ask you to do a number of things:
 `## Workout` holds the day's planned session as a checkbox, which `/start-day` writes from `[[workout-plan]]`. Jamie ticks it and adds notes, and `/end-day` copies the session into `[[workout-log]]`. When he asks "what's today's workout", answer from the weekday in the plan's Weekly Template plus that session's lines in its `## Next targets` section (weights and reps). When he reports a session, log it and update `## Next targets` for that session.
 
 The `/end-day` command runs the evening ritual (journal prompts, flashcard harvest, Mochi sync); `/start-day` runs the morning briefing.
+
+### projects
+
+Work projects live in the work vault (`~/workspace/work-vault/projects/`); its AGENTS.md has the rules. Don't recreate a `projects/` folder here.
 
 ### evergreen
 

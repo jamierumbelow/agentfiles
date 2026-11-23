@@ -75,6 +75,8 @@ linux-arm64 = { asset_pattern = "rtk-aarch64-unknown-linux-gnu.tar.gz" }
 "~/.codex/CLAUDE.md" = "~/workspace/repos/agentfiles/agentsmd/global/AGENTS.md"
 "~/workspace/vault/AGENTS.md" = "~/workspace/repos/agentfiles/agentsmd/vault/AGENTS.md"
 "~/workspace/vault/CLAUDE.md" = "~/workspace/repos/agentfiles/agentsmd/vault/AGENTS.md"
+"~/workspace/work-vault/AGENTS.md" = "~/workspace/repos/agentfiles/agentsmd/work-vault/AGENTS.md"
+"~/workspace/work-vault/CLAUDE.md" = "~/workspace/repos/agentfiles/agentsmd/work-vault/AGENTS.md"
 "~/workspace/research/AGENTS.md" = "~/workspace/repos/agentfiles/agentsmd/research/AGENTS.md"
 "~/workspace/research/CLAUDE.md" = "~/workspace/repos/agentfiles/agentsmd/research/AGENTS.md"
 
