@@ -4,6 +4,17 @@ Proactively write to the daily worklog after completing tasks, making commits or
 
 Append with one command: `worklog-append 'entry text'`. It finds today's note, stamps the time and prints the line it wrote, so don't load the `worklog` skill, read the note or run `date` first. Write entries casual, fragmentary and specific (name the repo, PR or outcome), in British English, with no em dashes. Load the `worklog` skill only to edit other sections of the note or if you're unsure what's worth logging.
 
+When the work belongs to one of Jamie's projects, record it in the project's note with `project <slug> ...`, every time, at each of these points. `projects --slugs` lists the slugs and `project --help` the subcommands.
+
+- **Opening or merging a PR:** `project <slug> log '...'`, and `project <slug> link` for a new PR.
+- **Publishing a plan or artifact:** `log`, and `link` to it.
+- **Finishing a piece of work:** `log`, and `project <slug> next` if the next action changed.
+- **Any reply that ends with something Jamie has to decide** (a PR ready to merge, a plan waiting for his go-ahead, defaults to confirm): also `project <slug> decide 'the question' --options ... --recommend ...`, before you send the reply. When he answers, `project <slug> decided`.
+
+`project <slug> log` writes the daily worklog entry as well, so don't also run `worklog-append`, and don't start the entry with the project's name, because the link already carries it. When the work fits no project, use plain `worklog-append` and don't guess a slug.
+
+Entries go to the work vault (`~/workspace/work-vault`) by default. The personal vault (`~/workspace/vault`) syncs to Jamie's non-work devices, so work content (anything about SALP, its code, systems, people, counterparties or positions) must never be written there, by `worklog-append` or by hand. Add `--personal` only for entries about Jamie's own life: workouts, life admin, side projects, edits to personal vault notes. When unsure, leave it off.
+
 ## Skill friction
 
 When you notice that a skill, command, or AGENTS.md instruction led you astray, caused extra rounds of correction, or didn't cover a situation that came up, note it in the conversation naturally. You don't need a special format -- just say what went wrong and what the artifact should have said instead. These notes become searchable via cass and feed into `/skill-review`.

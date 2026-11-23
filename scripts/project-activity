@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Print what moved since a date: Jamie's pull requests and his coding agent sessions.
+
+/start-day and /end-day read this to suggest updates to the work projects in
+~/workspace/work-vault/projects/. It only reads; it writes nothing.
+
+    project-activity                     # since the previous working day
+    project-activity --since 2026-11-20  # since a date (00:00 local)
+
+Pull requests come from `gh search prs --author=@me`, every state, updated
+since the date. Sessions are Claude Code and Codex transcripts modified since
+the date: for each, the workspace, the first thing Jamie asked, and the agent's
+last reply, both cut short.
+
+If gh fails, the PR section says so and the sessions still print. The exit code
+is 1 only when neither source could be read.
+"""
+
+import argparse
+import datetime as dt
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+PR_LIMIT_MAX = 300
+GH_TIMEOUT_SECONDS = 60
+PROMPT_CHARS_MAX = 240
+REPLY_CHARS_MAX = 420
+TRANSCRIPT_ROOTS = (Path("~/.claude/projects"), Path("~/.codex/sessions"))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--since", type=parse_date, default=previous_working_day(dt.date.today()),
+                        help="YYYY-MM-DD, default the previous working day")
+    args = parser.parse_args()
+
+    pulls_ok = print_pulls(args.since)
+    sessions_ok = print_sessions(args.since)
+    if not pulls_ok and not sessions_ok:
+        sys.exit(1)
+
+
+def parse_date(text):
+    try:
+        return dt.date.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected YYYY-MM-DD, got {text!r}")
+
+
+def previous_working_day(today):
+    day = today - dt.timedelta(days=1)
+    while day.weekday() >= 5:
+        day -= dt.timedelta(days=1)
+    return day
+
+
+def print_pulls(since):
+    print(f"## Pull requests by Jamie, updated since {since}")
+    command = [
+        "gh", "search", "prs", "--author=@me", f"--updated=>={since}", "--sort", "updated",
+        "--limit", str(PR_LIMIT_MAX),
+        "--json", "repository,number,title,state,isDraft,updatedAt,url",
+    ]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=GH_TIMEOUT_SECONDS)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f"unavailable: {error}\n")
+        return False
+    if result.returncode != 0:
+        first_line = (result.stderr.strip().splitlines() or ["no error text"])[0]
+        print(f"unavailable: gh exited {result.returncode}: {first_line}\n")
+        return False
+    pulls = json.loads(result.stdout)
+    for pull in pulls:
+        state = pull["state"].lower() + (", draft" if pull["isDraft"] else "")
+        print(f"- {pull['updatedAt'][:10]} {pull['repository']['name']}#{pull['number']} "
+              f"({state}): {pull['title']}")
+    if len(pulls) == PR_LIMIT_MAX:
+        print(f"(stopped at {PR_LIMIT_MAX}; there may be more)")
+    if not pulls:
+        print("none")
+    print()
+    return True
+
+
+def print_sessions(since):
+    print(f"## Agent sessions modified since {since}")
+    cutoff = dt.datetime.combine(since, dt.time()).timestamp()
+    sessions = []
+    for root in TRANSCRIPT_ROOTS:
+        root = root.expanduser()
+        if not root.is_dir():
+            continue
+        for path in root.rglob("*.jsonl"):
+            if "subagents" in path.parts:
+                continue
+            modified = path.stat().st_mtime
+            if modified < cutoff:
+                continue
+            summary = summarise_transcript(path.open(errors="replace"))
+            if summary["prompt"]:
+                sessions.append((modified, summary))
+    for modified, summary in sorted(sessions, key=lambda item: item[0]):
+        when = dt.datetime.fromtimestamp(modified).strftime("%a %d %b %H:%M")
+        print(f"- {when} in {summary['workspace'] or 'unknown workspace'} "
+              f"({summary['turns']} prompts)")
+        print(f"  asked: {summary['prompt']}")
+        if summary["reply"]:
+            print(f"  ended: {summary['reply']}")
+    if not sessions:
+        print("none")
+    return True
+
+
+def summarise_transcript(lines):
+    """First real prompt, last assistant text, workspace and prompt count of one transcript."""
+    summary = {"workspace": "", "prompt": "", "reply": "", "turns": 0}
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get("isSidechain"):
+            continue
+        payload = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
+        message = entry.get("message") if isinstance(entry.get("message"), dict) else payload
+        workspace = entry.get("cwd") or payload.get("cwd")
+        if workspace:
+            summary["workspace"] = workspace.replace(str(Path.home()), "~")
+        role = message.get("role")
+        text = clean(text_of(message.get("content")))
+        if not text:
+            continue
+        if role == "user":
+            summary["turns"] += 1
+            if not summary["prompt"]:
+                summary["prompt"] = text[:PROMPT_CHARS_MAX]
+        elif role == "assistant":
+            summary["reply"] = text[:REPLY_CHARS_MAX]
+    return summary
+
+
+def text_of(content):
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    parts = [part.get("text", "") for part in content
+             if isinstance(part, dict) and part.get("type") in ("text", "input_text", "output_text")]
+    return " ".join(parts)
+
+
+def clean(text):
+    """Drop harness wrappers: keep a slash command's arguments, skip its other plumbing."""
+    arguments = re.search(r"<command-args>(.*?)</command-args>", text, re.S)
+    if arguments and arguments.group(1).strip():
+        text = arguments.group(1)
+    elif re.match(r"\s*(<command-|<local-command|<system-reminder|<task-notification|<environment_context|"
+                  r"<user_instructions|# AGENTS\.md instructions|Caveat:)", text):
+        return ""
+    if text.startswith("[Request interrupted"):
+        return ""
+    return " ".join(re.sub(r"<[^>]+>", " ", text).split())
+
+
+if __name__ == "__main__":
+    main()

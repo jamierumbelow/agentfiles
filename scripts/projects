@@ -1,0 +1,377 @@
+#!/usr/bin/env python3
+"""Print the work vault's projects for the morning and evening reviews.
+
+Usage:
+  projects                     active projects, most urgent first
+  projects --all               parked, someday and done projects as well
+  projects --slugs             active slugs, one per line (for the `project` command)
+  projects --decisions         every open decision waiting on Jamie, grouped by project
+  projects --today 2026-11-18  review as of another day (for testing)
+
+Each project is a note at <work vault>/projects/<slug>.md, in
+~/workspace/work-vault, which stays off the synced personal vault. Its frontmatter holds
+status (active | parked | someday | done), priority (P1-P3), due, moved (the last day
+something happened), next, waiting_on and people. A note without a status
+counts as active. `project <slug> log` keeps `moved` current.
+
+An open decision is an unticked checkbox line under the note's ## Decisions.
+Each has a number, its place among that section's checkbox lines, which stays
+the same when another one is ticked. `project <slug> decided` takes it.
+
+Flags in the output:
+  OVERDUE   due date has passed
+  DUE SOON  due within DUE_SOON_DAYS_MAX days
+  STALE     nothing moved for STALE_WORKING_DAYS_MIN working days or more
+  WAITING   waiting_on is set
+  DECISIONS n  n open decisions are waiting on Jamie
+
+Set WORKLOG_WORK_VAULT to point at a different work vault (for testing).
+"""
+
+import argparse
+import datetime as dt
+import os
+import re
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+WORK_VAULT = Path(os.environ.get("WORKLOG_WORK_VAULT", "~/workspace/work-vault")).expanduser()
+FRONTMATTER = re.compile(r"\A---\n(.*?\n)?---\n", re.S)
+KEY = re.compile(r"([A-Za-z_][\w-]*):[ \t]*(.*?)[ \t]*$")
+LIST_ITEM = re.compile(r"[ \t]+-[ \t]+(.*?)[ \t]*$")
+DECISIONS_HEADING = "## Decisions"
+CHECKBOX = re.compile(r"[-*+] \[([ xX])\] (.*\S)\s*")
+CODE_FENCE = re.compile(r" {0,3}(```|~~~)")
+
+# Two working days without a move is the point at which a project needs a
+# look in the morning review; a Friday move is not stale on Monday.
+STALE_WORKING_DAYS_MIN = 2
+DUE_SOON_DAYS_MAX = 7
+STATUSES = ("active", "parked", "someday", "done")
+PRIORITY_RANK = {"P1": 1, "P2": 2, "P3": 3}
+
+
+@dataclass
+class Decision:
+    number: int
+    line_index: int
+    is_open: bool
+    text: str
+
+
+@dataclass
+class Project:
+    slug: str
+    status: str = "active"
+    priority: str = ""
+    due: dt.date | None = None
+    moved: dt.date | None = None
+    next: str = ""
+    waiting_on: str = ""
+    people: list[str] = field(default_factory=list)
+    decisions: list[Decision] = field(default_factory=list)
+    problems: list[str] = field(default_factory=list)
+
+
+def main():
+    p = argparse.ArgumentParser(description="List the work vault's projects for review.")
+    p.add_argument("--all", action="store_true", help="include parked, someday and done projects")
+    p.add_argument("--slugs", action="store_true", help="print active slugs only")
+    p.add_argument("--decisions", action="store_true", help="list the open decisions by project")
+    p.add_argument("--today", help="YYYY-MM-DD, defaults to today")
+    a = p.parse_args()
+
+    today = dt.date.fromisoformat(a.today) if a.today else dt.date.today()
+    folder = WORK_VAULT / "projects"
+    if not folder.is_dir():
+        print(f"projects: no folder at {folder}", file=sys.stderr)
+        sys.exit(1)
+
+    shown = [x for x in read_projects(folder) if a.all or x.status == "active"]
+    shown.sort(key=lambda x: sort_key(x, today))
+
+    if a.slugs:
+        for project in shown:
+            print(project.slug)
+        return
+    if a.decisions:
+        print(render_decisions(shown, today))
+        return
+
+    print(summary(shown, today))
+    for project in shown:
+        print()
+        print(render(project, today))
+
+
+def read_projects(folder):
+    # A writer's temp file is a dotfile ending .md; it is not a project.
+    paths = [path for path in sorted(folder.glob("*.md")) if not path.name.startswith(".")]
+    return [read_project(path) for path in paths]
+
+
+def read_project(path):
+    project = Project(slug=path.stem)
+    text = path.read_text(encoding="utf-8")
+    match = FRONTMATTER.match(text)
+    if match is None:
+        project.problems.append("no frontmatter")
+        return project
+    fields = parse_frontmatter(match.group(1) or "")
+
+    status = scalar(fields.get("status")) or "active"
+    if status not in STATUSES:
+        project.problems.append(f"unknown status {status!r}")
+    project.status = status
+    project.priority = scalar(fields.get("priority"))
+    project.due = parse_date(project, "due", scalar(fields.get("due")))
+    project.moved = parse_date(project, "moved", scalar(fields.get("moved")))
+    project.next = scalar(fields.get("next"))
+    project.waiting_on = scalar(fields.get("waiting_on"))
+    project.people = as_list(fields.get("people"))
+    try:
+        project.decisions = read_decisions(text[match.end() :].split("\n"))
+    except ValueError as error:
+        project.problems.append(str(error))
+    return project
+
+
+def read_decisions(lines):
+    """The checkbox lines under ## Decisions in a note body, numbered from 1 in file order."""
+    bounds = section_bounds(lines, DECISIONS_HEADING)
+    if bounds is None:
+        return []
+    decisions = []
+    for index in range(*bounds):
+        match = CHECKBOX.fullmatch(lines[index])
+        if match is None:
+            continue
+        number = len(decisions) + 1
+        decisions.append(Decision(number, index, match.group(1) == " ", match.group(2)))
+    return decisions
+
+
+def open_decisions(project):
+    return [decision for decision in project.decisions if decision.is_open]
+
+
+def section_bounds(lines, heading):
+    """Indexes (first, end) of the lines under `heading`, or None when the note has no such section.
+
+    Raises ValueError when the section can't be told apart: the heading is there
+    twice, or a `## ` line sits in a code block, where it is not a heading.
+    """
+    refuse_heading_in_code(lines)
+    starts = [index for index, line in enumerate(lines) if line.strip() == heading]
+    if not starts:
+        return None
+    if len(starts) > 1:
+        raise ValueError(f"{len(starts)} `{heading}` headings, so the section is ambiguous")
+    first = starts[0] + 1
+    end = next((i for i in range(first, len(lines)) if lines[i].startswith("## ")), len(lines))
+    return first, end
+
+
+def refuse_heading_in_code(lines):
+    fence = None
+    for number, line in enumerate(lines, start=1):
+        marker = CODE_FENCE.match(line)
+        if fence is None:
+            fence = marker.group(1) if marker is not None else None
+        elif marker is not None and marker.group(1) == fence:
+            fence = None
+        elif line.lstrip().startswith("## "):
+            raise ValueError(
+                f"body line {number} is a `## ` line inside a code block, "
+                f"so the sections can't be told apart"
+            )
+
+
+def parse_frontmatter(text):
+    # Enough YAML for Obsidian properties: `key: value`, `key: [a, b]`, and the
+    # block lists Obsidian writes when a list property is edited in the UI.
+    fields = {}
+    key = None
+    for line in text.split("\n"):
+        item = LIST_ITEM.fullmatch(line)
+        if item is not None and key is not None:
+            if not isinstance(fields[key], list):
+                fields[key] = []
+            fields[key].append(unquote(item.group(1)))
+            continue
+        pair = KEY.fullmatch(line)
+        if pair is None:
+            key = None
+            continue
+        key = pair.group(1)
+        fields[key] = pair.group(2)
+    return fields
+
+
+def scalar(value):
+    if value is None:
+        return ""
+    if isinstance(value, list):
+        return ", ".join(value)
+    return unquote(value)
+
+
+def as_list(value):
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return [v for v in value if v]
+    value = value.strip()
+    if value.startswith("[") and value.endswith("]"):
+        return [unquote(v) for v in value[1:-1].split(",") if v.strip()]
+    return [unquote(value)] if value else []
+
+
+def unquote(value):
+    value = value.strip()
+    if len(value) < 2 or value[0] != value[-1] or value[0] not in "'\"":
+        return value
+    if value[0] == "'":
+        return value[1:-1].replace("''", "'")
+    return re.sub(r'\\(["\\])', r"\1", value[1:-1])
+
+
+def quote(value):
+    """A YAML double-quoted scalar, which `unquote` reads back. Unquoted, a leading `#` is lost."""
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def parse_date(project, name, value):
+    if not value:
+        return None
+    try:
+        return dt.date.fromisoformat(value)
+    except ValueError:
+        project.problems.append(f"{name} {value!r} is not YYYY-MM-DD")
+        return None
+
+
+def working_days_between(start, end):
+    # Weekdays after `start` up to and including `end`.
+    count = 0
+    day = start + dt.timedelta(days=1)
+    while day <= end:
+        if day.weekday() < 5:
+            count += 1
+        day += dt.timedelta(days=1)
+    return count
+
+
+def flags(project, today):
+    result = []
+    if project.due is not None and project.due < today:
+        result.append("OVERDUE")
+    if project.due is not None and today <= project.due <= today + dt.timedelta(DUE_SOON_DAYS_MAX):
+        result.append("DUE SOON")
+    if project.status == "active" and is_stale(project, today):
+        result.append("STALE")
+    if project.waiting_on:
+        result.append("WAITING")
+    return result
+
+
+def is_stale(project, today):
+    if project.moved is None:
+        return True
+    return working_days_between(project.moved, today) >= STALE_WORKING_DAYS_MIN
+
+
+def sort_key(project, today):
+    status_rank = STATUSES.index(project.status) if project.status in STATUSES else 0
+    priority_rank = PRIORITY_RANK.get(project.priority, 4)
+    due = project.due or dt.date.max
+    moved = project.moved or dt.date.min
+    return (status_rank, priority_rank, due, moved, project.slug)
+
+
+def summary(projects, today):
+    active = [x for x in projects if x.status == "active"]
+    counts = {name: 0 for name in ("OVERDUE", "DUE SOON", "STALE", "WAITING")}
+    for project in active:
+        for flag in flags(project, today):
+            counts[flag] += 1
+    parts = [f"{counts[name]} {name.lower()}" for name in counts if counts[name]]
+    decisions_count = sum(len(open_decisions(project)) for project in active)
+    if decisions_count:
+        parts.append(f"{count_noun(decisions_count, 'decision')} open")
+    tail = f": {', '.join(parts)}" if parts else ""
+    return f"{len(active)} active projects as of {today:%a %-d %b}{tail}"
+
+
+def render(project, today):
+    head = [project.priority or "--", project.slug]
+    if project.status != "active":
+        head.append(f"[{project.status}]")
+    if project.due is not None:
+        head.append(f"due {project.due:%a %-d %b} ({describe_days(project.due, today)})")
+    head.append(f"moved {describe_moved(project.moved, today)}")
+    marks = flags(project, today)
+    if open_decisions(project):
+        marks.append(f"DECISIONS {len(open_decisions(project))}")
+    marks += [f"CHECK: {p}" for p in project.problems]
+    if marks:
+        head.append(" ".join(f"[{m}]" for m in marks))
+
+    lines = ["  ".join(head)]
+    lines.append(f"    next: {project.next or '(none set)'}")
+    if project.waiting_on:
+        lines.append(f"    waiting on: {project.waiting_on}")
+    if project.people:
+        lines.append(f"    people: {', '.join(project.people)}")
+    return "\n".join(lines)
+
+
+def render_decisions(projects, today):
+    blocks = []
+    decisions_count = 0
+    for project in projects:
+        decisions = open_decisions(project)
+        if not decisions:
+            continue
+        decisions_count += len(decisions)
+        head = project.slug if project.status == "active" else f"{project.slug}  [{project.status}]"
+        blocks.append("\n".join([head] + [f"  {d.number}. {d.text}" for d in decisions]))
+    if not blocks:
+        return f"No open decisions as of {today:%a %-d %b}"
+    head = (
+        f"{count_noun(decisions_count, 'open decision')} in "
+        f"{count_noun(len(blocks), 'project')} as of {today:%a %-d %b}"
+    )
+    hint = "When Jamie answers one: project <slug> decided <number> \"his answer, in his words\""
+    return "\n\n".join([head] + blocks + [hint])
+
+
+def count_noun(count, noun):
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+def describe_days(date, today):
+    days = (date - today).days
+    if days == 0:
+        return "today"
+    if days > 0:
+        return f"in {days}d"
+    return f"{-days}d ago"
+
+
+def describe_moved(moved, today):
+    if moved is None:
+        return "never"
+    days = (today - moved).days
+    if days < 0:
+        return f"{moved:%a %-d %b}, after today"
+    if days == 0:
+        return "today"
+    if days == 1:
+        return "yesterday"
+    return f"{days}d ago, {working_days_between(moved, today)} working"
+
+
+if __name__ == "__main__":
+    main()

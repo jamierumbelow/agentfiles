@@ -5,28 +5,252 @@ Usage:
   worklog-append "entry text"
   echo "entry text" | worklog-append
   worklog-append --date 2026-11-05 --time 17:30 "backfilled entry"
+  worklog-append --project deploy-speed "entry text"
+  worklog-append --personal "entry about life admin or the personal vault"
 
-Creates the note from the vault template if it doesn't exist, matches the
+Entries go to the work vault (~/workspace/work-vault) by default, because the
+personal vault (~/workspace/vault) syncs to non-work devices and work content
+must stay off it. --personal sends an entry to the personal vault instead.
+
+On a machine without a work vault, entries fall back to the personal vault,
+unless the personal vault holds a .work-vault-required marker: then a missing
+work vault is an error, so a moved or deleted work vault can't silently send
+work entries to the synced vault.
+
+Creates the note from the vault's template if it doesn't exist, matches the
 day's entry style (plain `HH:MM - ` or bulleted `* HH:MM - `), and prints the
-line it wrote. Set WORKLOG_VAULT to point at a different vault (for testing).
+line it wrote. Set WORKLOG_VAULT and WORKLOG_WORK_VAULT to point at other
+vaults (for testing).
+
+With --project SLUG the entry also goes to the project note at
+projects/SLUG.md in the work vault: a dated line at the top of its ## Log, and its `moved:`
+frontmatter date brought up to the entry's day. The daily entry gets a
+[[SLUG]] link. Run `projects --slugs` to list the active slugs.
+
+Both notes are computed before either is written, under a lock shared by every
+worklog-append and `project` run on the vault, so a bad slug or a note without
+frontmatter writes nothing, and concurrent agents don't drop each other's lines.
+
+The `project` command imports this file for `append_entry`, the lock and the
+atomic write, so `project <slug> log` and `--project <slug>` are one code path.
 """
 
 import argparse
 import datetime as dt
+import fcntl
 import os
 import re
 import sys
 import tempfile
+import time
 from pathlib import Path
 
-VAULT = Path(os.environ.get("WORKLOG_VAULT", "~/workspace/vault")).expanduser()
+PERSONAL_VAULT = Path(os.environ.get("WORKLOG_VAULT", "~/workspace/vault")).expanduser()
+WORK_VAULT = Path(os.environ.get("WORKLOG_WORK_VAULT", "~/workspace/work-vault")).expanduser()
+WORK_VAULT_REQUIRED_MARKER = ".work-vault-required"
 ENTRY = re.compile(r"^(\* )?\d{1,2}:\d{2} - ")
 STUB = re.compile(r"^(\* )?\d{1,2}:\d{2} -\s*$")
+PROJECT_SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+FRONTMATTER = re.compile(r"\A---\n(.*?\n)?---\n", re.S)
+MOVED = re.compile(r"^moved:[ \t]*(.*?)[ \t]*$", re.M)
+
+# Each run holds the lock for milliseconds; 10 s only trips if a run hangs.
+LOCK_WAIT_SECONDS_MAX = 10
+LOCK_POLL_SECONDS = 0.05
 
 
-def fail(msg):
-    print(f"worklog-append: {msg}", file=sys.stderr)
-    sys.exit(1)
+def fail(msg, code=1):
+    # Named for the command that ran: `project` reports this file's refusals as its own.
+    print(f"{Path(sys.argv[0]).name}: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def main():
+    p = argparse.ArgumentParser(description="Append an entry to today's worklog.")
+    p.add_argument("text", nargs="*", help="entry text (read from stdin if omitted)")
+    p.add_argument("--date", help="YYYY-MM-DD, only for backfilling another day")
+    p.add_argument("--time", help="HH:MM, defaults to now")
+    p.add_argument("--project", help="slug of a note in projects/ to log this entry to as well")
+    p.add_argument(
+        "--personal",
+        action="store_true",
+        help="write to the personal vault instead of the work vault",
+    )
+    a = p.parse_args()
+    if a.personal and a.project is not None:
+        fail("--project logs to a work project, so it can't go with --personal")
+
+    text = single_line(" ".join(a.text) if a.text else sys.stdin.read(), "entry")
+    day, hhmm = entry_time(a.date, a.time)
+    append_entry(target_vault(a.personal), day, hhmm, text, a.project)
+
+
+def single_line(text, name):
+    text = text.strip()
+    if not text:
+        fail(f"empty {name}")
+    if "\n" in text:
+        fail(f"{name} must be a single line")
+    if "—" in text:
+        fail(f"{name} contains an em dash; the vault style guide bans them")
+    return text
+
+
+def entry_time(date, time):
+    now = dt.datetime.now()
+    try:
+        day = dt.date.fromisoformat(date) if date else now.date()
+    except ValueError:
+        fail("--date must be YYYY-MM-DD")
+    hhmm = time or now.strftime("%H:%M")
+    if not re.fullmatch(r"\d{2}:\d{2}", hhmm):
+        fail("--time must be HH:MM")
+    return day, hhmm
+
+
+def append_entry(vault, day, hhmm, text, project=None, project_edit=None, project_edit_by_hand=""):
+    """Write one entry to the day's note and, with `project`, to that project note's Log.
+
+    `project_edit` is one more change to the project note, made in the same write
+    as the Log line; it raises ValueError to refuse, and then nothing is written.
+    `project_edit_by_hand` names that change in the message for the one partial
+    outcome: the daily note written and the project note not.
+    """
+    project_path = None
+    if project is not None:
+        project_path = project_note_path(vault, project)
+
+    daily_path = vault / "daily" / f"{day:%Y}" / f"{day:%m}" / f"{day:%Y-%m-%d}.md"
+    daily_line = f"{hhmm} - {text}"
+    if project is not None:
+        daily_line += f" ([[{project}]])"
+    project_line = f"- {day.day} {day:%b} {hhmm}: {text}"
+
+    def render_note(note):
+        logged = render_project(note, day, project_line)
+        return logged if project_edit is None else project_edit(logged)
+
+    lock = acquire_lock(vault)
+    try:
+        if project_path is not None:
+            project_original = read_note(project_path)
+            try:
+                project_updated = render_note(project_original)
+            except ValueError as error:
+                fail(f"{project_path}: {error}. Nothing was written")
+        daily_original = read_daily(vault, daily_path, hhmm)
+        daily_updated = render_daily(daily_original, daily_line)
+
+        write_note(daily_path, daily_original, daily_updated, lambda t: render_daily(t, daily_line))
+        print(f"{daily_path}\n{written_line(daily_updated, daily_line)}")
+
+        if project_path is not None:
+            try:
+                write_note(project_path, project_original, project_updated, render_note)
+            except (OSError, ValueError) as error:
+                by_hand = f"add this line under ## Log: {project_line}"
+                if project_edit_by_hand:
+                    by_hand = f"{project_edit_by_hand}, and {by_hand}"
+                fail(
+                    f"the daily entry was written but {project_path} was not ({error}). "
+                    f"Don't rerun the command, or the daily entry doubles; by hand, {by_hand}",
+                    code=2,
+                )
+            print(f"{project_path}\n{project_line}")
+    finally:
+        lock.close()
+
+
+def target_vault(personal):
+    if personal:
+        return PERSONAL_VAULT
+    if WORK_VAULT.is_dir():
+        return WORK_VAULT
+    if (PERSONAL_VAULT / WORK_VAULT_REQUIRED_MARKER).exists():
+        fail(
+            f"no work vault at {WORK_VAULT}, and {PERSONAL_VAULT} is marked "
+            f"{WORK_VAULT_REQUIRED_MARKER}, so the entry won't fall back to the synced "
+            f"personal vault. Restore the work vault, or pass --personal for a personal entry"
+        )
+    return PERSONAL_VAULT
+
+
+def project_note_path(vault, slug):
+    if not PROJECT_SLUG.fullmatch(slug):
+        fail(f"--project {slug!r}: a slug is lowercase letters, digits and single hyphens")
+    path = vault / "projects" / f"{slug}.md"
+    if not path.is_file():
+        known = sorted(p.stem for p in (vault / "projects").glob("*.md"))
+        listing = ", ".join(known) if known else "none"
+        fail(f"no project note at {path}. Known projects: {listing}")
+    if not FRONTMATTER.match(read_note(path)):
+        fail(f"{path} has no frontmatter block at the top, so its moved date can't be set")
+    return path
+
+
+def acquire_lock(vault):
+    # A dotfile at the vault root: Obsidian Sync skips hidden files, and every
+    # caller agrees on the path whatever its TMPDIR is.
+    handle = open(vault / ".worklog-append.lock", "w")
+    deadline = time.monotonic() + LOCK_WAIT_SECONDS_MAX
+    while True:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return handle
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                handle.close()
+                fail(f"another run held the vault lock for {LOCK_WAIT_SECONDS_MAX} s; try again")
+            time.sleep(LOCK_POLL_SECONDS)
+
+
+def read_note(path):
+    # newline="" keeps every byte as it is on disk, so a write changes only what was edited.
+    return path.read_text(encoding="utf-8", newline="")
+
+
+def read_daily(vault, path, hhmm):
+    if path.exists():
+        return read_note(path)
+    template = vault / "templates" / "daily.md"
+    if not template.exists():
+        fail(f"no note at {path} and no template at {template}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return read_note(template).replace("{{time}}", hhmm)
+
+
+def write_note(path, original, updated, render):
+    """Replace the note with `updated` in one rename, and return the text written."""
+    # Jamie may have saved the note in Obsidian since we read it; the lock
+    # only keeps other worklog-append and project runs out.
+    if path.exists():
+        current = read_note(path)
+        if current != original:
+            updated = render(current)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".worklog-", suffix=".md")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(updated)
+        if path.exists():
+            os.chmod(tmp, path.stat().st_mode & 0o777)
+        else:
+            os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return updated
+
+
+def written_line(updated, line):
+    return next(l for l in updated.split("\n") if l.endswith(line))
+
+
+def render_daily(text, line):
+    updated = insert(text, line)
+    if not updated.endswith("\n"):
+        updated += "\n"
+    return updated
 
 
 def insert(text, line):
@@ -57,61 +281,54 @@ def insert(text, line):
     return "\n".join(lines[: start + 1] + section + lines[end:])
 
 
-def main():
-    p = argparse.ArgumentParser(description="Append an entry to today's worklog.")
-    p.add_argument("text", nargs="*", help="entry text (read from stdin if omitted)")
-    p.add_argument("--date", help="YYYY-MM-DD, only for backfilling another day")
-    p.add_argument("--time", help="HH:MM, defaults to now")
-    a = p.parse_args()
+def render_project(text, day, line):
+    frontmatter, body = split_note(text)
+    return join_note(set_moved(frontmatter, day), insert_log(body, line))
 
-    text = " ".join(a.text) if a.text else sys.stdin.read()
-    text = text.strip()
-    if not text:
-        fail("empty entry")
-    if "\n" in text:
-        fail("entry must be a single line")
-    if "—" in text:
-        fail("entry contains an em dash; the vault style guide bans them")
 
-    now = dt.datetime.now()
-    day = dt.date.fromisoformat(a.date) if a.date else now.date()
-    hhmm = a.time or now.strftime("%H:%M")
-    if not re.fullmatch(r"\d{2}:\d{2}", hhmm):
-        fail("--time must be HH:MM")
+def split_note(text):
+    """The frontmatter between the `---` lines, and the body after them."""
+    match = FRONTMATTER.match(text)
+    if match is None:
+        raise ValueError("no frontmatter block at the top")
+    return match.group(1) or "", text[match.end() :]
 
-    path = VAULT / "daily" / f"{day:%Y}" / f"{day:%m}" / f"{day:%Y-%m-%d}.md"
-    if path.exists():
-        original = path.read_text()
+
+def join_note(frontmatter, body):
+    return f"---\n{frontmatter}---\n{body}"
+
+
+def set_moved(frontmatter, day):
+    match = MOVED.search(frontmatter)
+    if match is None:
+        return f"{frontmatter}moved: {day.isoformat()}\n"
+    try:
+        moved = dt.date.fromisoformat(match.group(1).strip("'\""))
+    except ValueError:
+        moved = None
+    if moved is not None and moved >= day:
+        return frontmatter
+    return frontmatter[: match.start()] + f"moved: {day.isoformat()}" + frontmatter[match.end() :]
+
+
+def insert_log(body, line):
+    lines = body.split("\n")
+    start = next((i for i, l in enumerate(lines) if l.strip() == "## Log"), None)
+    if start is None:
+        return f"{body.rstrip(chr(10))}\n\n## Log\n\n{line}\n"
+
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    section = lines[start + 1 : end]
+    if line in section:
+        return body
+
+    # Newest first: the new line goes above the first existing entry.
+    first = next((i for i, l in enumerate(section) if l.strip()), None)
+    if first is None:
+        section = ["", line, ""]
     else:
-        template = VAULT / "templates" / "daily.md"
-        if not template.exists():
-            fail(f"no note at {path} and no template at {template}")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        original = template.read_text().replace("{{time}}", hhmm)
-
-    line = f"{hhmm} - {text}"
-    updated = insert(original, line)
-    if not updated.endswith("\n"):
-        updated += "\n"
-
-    # Someone (Jamie in Obsidian, another agent) may have written since we read.
-    if path.exists() and path.read_text() != original:
-        original = path.read_text()
-        updated = insert(original, line)
-        if not updated.endswith("\n"):
-            updated += "\n"
-
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".worklog-", suffix=".md")
-    with os.fdopen(fd, "w") as f:
-        f.write(updated)
-    if path.exists():
-        os.chmod(tmp, path.stat().st_mode & 0o777)
-    else:
-        os.chmod(tmp, 0o644)
-    os.replace(tmp, path)
-
-    written = next(l for l in updated.split("\n") if l.endswith(line))
-    print(f"{path}\n{written}")
+        section.insert(first, line)
+    return "\n".join(lines[: start + 1] + section + lines[end:])
 
 
 if __name__ == "__main__":

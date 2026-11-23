@@ -1,0 +1,575 @@
+#!/usr/bin/env python3
+"""Update one of Jamie's work project notes from any terminal.
+
+Run it when work on a project moves: a PR opened or merged, a plan or artifact
+published, a piece of work finished, or a reply that leaves Jamie a decision.
+`projects --slugs` lists the slugs. Quote every text argument.
+
+  project <slug> log "what happened"
+      Record an outcome: a dated line in the note's Log and in today's worklog.
+      Use it in place of worklog-append, not as well as.
+  project <slug> next "one concrete action"
+      Replace `next`, the single next action on the project.
+  project <slug> decide "question?" [--options "a" "b"] [--recommend "a"] [--source "#12"]
+      Add an open decision for Jamie. Run it whenever your reply ends with
+      something he has to decide: a PR to merge, a plan to approve, a default.
+  project <slug> decided <match> "his answer"
+      Jamie answered. Ticks the decision and logs the answer; use his words.
+      <match> is the decision's number, or text only that decision contains.
+  project <slug> waiting "who or what"
+      Say what the project is blocked on. `waiting --clear` unblocks it.
+  project <slug> link "[title](url)"
+      Add a PR, plan or artifact to Links. An exact duplicate is skipped.
+  project <slug> show
+      Print the note. Read it this way; don't open the vault.
+  project <slug> status <active|parked|someday|done>
+      Status is Jamie's field. Only when he has said so.
+  project new <slug>
+      Create a note from the template. Ask Jamie for its "Done when"; don't invent it.
+
+The command never writes `## Now` (/start-day rewrites it from the Log), nor
+priority, due, people or "Done when", which are Jamie's. `projects --decisions`
+lists the open decisions with their numbers. log, decide and decided take
+--date YYYY-MM-DD, and log and decided --time HH:MM, to backfill.
+"""
+
+# Design
+#
+# Contract. One call changes one named part of one note in the work vault. It
+# must not write a protected part (`## Now`, `## Done when`, priority, due,
+# people, and status outside `status`), write to the personal vault, lose a
+# concurrent writer's change, leave a half-written note, or act on a guess: an
+# unknown slug, an ambiguous decision, or frontmatter or a section it can't parse.
+#
+# Invariants. The vault is the work vault and not the personal one (work_vault).
+# The slug names an existing note (note_path). Every read-modify-write holds the
+# vault lock that worklog-append holds, and re-renders if Obsidian saved the note
+# meanwhile (edit_note, worklog.append_entry). Every write is a temp file and a
+# rename (worklog.write_note). Each edit is a function from note text to note
+# text, and `protected` refuses its result if a protected part differs.
+#
+# Failure. A refusal exits 1 with nothing written. log and decided write the
+# daily note and then the project note; if the second write fails they exit 2
+# and say what to add by hand, because a rerun would double the daily entry.
+# A protected part about to change is a bug in this file: exit 3, nothing written.
+#
+# Retry. next, waiting and status set a value, link and decide skip what is
+# already there, and decided refuses a decision that is no longer open.
+#
+# Resources. Text comes from argv, which the OS bounds, and a note is read
+# whole. The lock wait is worklog-append's LOCK_WAIT_SECONDS_MAX.
+#
+# Structure. `projects` reads notes (frontmatter, sections, decisions).
+# `worklog-append` writes them (lock, atomic write, daily entry, Log, moved).
+# This file is the command line over both, so neither rule lives in two places.
+
+import argparse
+import difflib
+import importlib.machinery
+import importlib.util
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+COMMAND_NEW = "new"
+LINKS_HEADING = "## Links"
+LOG_HEADING = "## Log"
+NOW_HEADING = "## Now"
+PROTECTED_KEYS = ("status", "priority", "due", "people")
+PROTECTED_HEADINGS = ("## Done when", NOW_HEADING)
+FIELD_CONTINUATION = re.compile(r"[ \t]+\S|-(?: |$)")
+DECISION_DETAIL = re.compile(r" (?:Options|Recommend|Source): | \(\d{1,2} [A-Z][a-z]{2}\)$")
+# Three is enough to show what a typo was aiming at; the active list follows anyway.
+CLOSE_MATCHES_MAX = 3
+CLOSE_MATCH_RATIO_MIN = 0.6
+SUBSTRING_CHARS_MIN = 3
+EXIT_BUG = 3
+
+
+def load_script(name):
+    """Import a sibling script, which has no .py suffix, as a module."""
+    path = Path(__file__).resolve().parent / name
+    loader = importlib.machinery.SourceFileLoader(name.replace("-", "_"), str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+# Every agent session runs this file; none of them should leave a __pycache__ in the repo.
+sys.dont_write_bytecode = True
+worklog = load_script("worklog-append")
+reader = load_script("projects")
+fail = worklog.fail
+
+
+def main(arguments):
+    if not arguments or arguments == ["help"] or {"-h", "--help"} & set(arguments):
+        print(__doc__.strip())
+        return
+    vault = work_vault()
+    if arguments[0] == COMMAND_NEW:
+        run_new(vault, arguments[1:])
+        return
+    slug, command, rest = split_arguments(arguments)
+    COMMANDS[command](vault, slug, note_path(vault, slug), rest)
+
+
+def split_arguments(arguments):
+    """(slug, command, rest) from `<slug> <command> ...`; the command may also come first."""
+    if len(arguments) == 1:
+        return arguments[0], "show", []
+    first, second, rest = arguments[0], arguments[1], arguments[2:]
+    if second in COMMANDS:
+        return first, second, rest
+    if first in COMMANDS:
+        return second, first, rest
+    fail(
+        f"unknown subcommand {second!r}. The subcommands are {', '.join(COMMANDS)}, "
+        f"and `project {COMMAND_NEW} <slug>`"
+    )
+
+
+def work_vault():
+    vault = worklog.WORK_VAULT
+    if not vault.is_dir():
+        fail(
+            f"no work vault at {vault}. Project notes live only there, never in the "
+            f"personal vault, so nothing was written"
+        )
+    personal = worklog.PERSONAL_VAULT.resolve()
+    resolved = vault.resolve()
+    if resolved == personal or personal in resolved.parents:
+        fail(f"the work vault {vault} is inside the personal vault {personal}, which syncs")
+    return vault
+
+
+def note_path(vault, slug):
+    path = vault / "projects" / f"{slug}.md"
+    if worklog.PROJECT_SLUG.fullmatch(slug) and path.is_file():
+        return path
+    fail(describe_unknown_slug(vault / "projects", slug))
+
+
+def describe_unknown_slug(folder, slug):
+    projects = reader.read_projects(folder) if folder.is_dir() else []
+    statuses = {project.slug: project.status for project in projects}
+    wanted = slug.lower()
+    close = difflib.get_close_matches(
+        wanted, list(statuses), n=CLOSE_MATCHES_MAX, cutoff=CLOSE_MATCH_RATIO_MIN
+    )
+    if len(wanted) >= SUBSTRING_CHARS_MIN:
+        close += [known for known in statuses if known not in close and wanted in known]
+    labelled = [
+        known if statuses[known] == "active" else f"{known} ({statuses[known]})"
+        for known in close[:CLOSE_MATCHES_MAX]
+    ]
+    active = sorted(known for known, status in statuses.items() if status == "active")
+    lines = [f"no project {slug!r} in {folder}. Nothing was written."]
+    if not worklog.PROJECT_SLUG.fullmatch(slug):
+        lines.append("  A slug is lowercase letters, digits and single hyphens.")
+    lines.append(f"  Closest: {', '.join(labelled) if labelled else 'nothing close'}")
+    lines.append(f"  Active projects: {', '.join(active) if active else 'none'}")
+    lines.append(
+        f"  If the work fits none of them, don't guess; `project {COMMAND_NEW} <slug>` starts one."
+    )
+    return "\n".join(lines)
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        fail(f"{self.prog}: {message}. Run `project --help`")
+
+
+def parser(command):
+    return Parser(prog=command, add_help=False, allow_abbrev=False)
+
+
+def run_log(vault, slug, path, rest):
+    arguments = parser("log")
+    arguments.add_argument("text", nargs="+")
+    arguments.add_argument("--date")
+    arguments.add_argument("--time")
+    given = arguments.parse_args(rest)
+    text = worklog.single_line(" ".join(given.text), "entry")
+    day, hhmm = worklog.entry_time(given.date, given.time)
+    worklog.append_entry(vault, day, hhmm, text, slug, project_edit=check_log_section)
+
+
+def run_next(vault, slug, path, rest):
+    arguments = parser("next")
+    arguments.add_argument("text", nargs="+")
+    given = arguments.parse_args(rest)
+    value = reader.quote(worklog.single_line(" ".join(given.text), "next"))
+    before, after = edit_note(vault, path, lambda note: set_field(note, "next", value))
+    report(path, f"next: {value}", changed=before != after)
+
+
+def run_waiting(vault, slug, path, rest):
+    arguments = parser("waiting")
+    arguments.add_argument("text", nargs="*")
+    arguments.add_argument("--clear", action="store_true")
+    given = arguments.parse_args(rest)
+    if given.clear == bool(given.text):
+        fail('waiting takes either "who or what" or --clear')
+    text = "" if given.clear else worklog.single_line(" ".join(given.text), "waiting")
+    value = reader.quote(text)
+    before, after = edit_note(vault, path, lambda note: set_field(note, "waiting_on", value))
+    report(path, f"waiting_on: {value}", changed=before != after)
+
+
+def run_status(vault, slug, path, rest):
+    arguments = parser("status")
+    arguments.add_argument("value", choices=reader.STATUSES)
+    given = arguments.parse_args(rest)
+    before, after = edit_note(
+        vault, path, lambda note: set_field(note, "status", given.value), status_may_change=True
+    )
+    report(path, f"status: {given.value}", changed=before != after)
+    print("Status is Jamie's field: this is right only if he said so.")
+
+
+def run_link(vault, slug, path, rest):
+    arguments = parser("link")
+    arguments.add_argument("text", nargs="+")
+    given = arguments.parse_args(rest)
+    text = worklog.single_line(" ".join(given.text), "link")
+    item = text if text.startswith("- ") else f"- {text}"
+    before, after = edit_note(vault, path, lambda note: add_link(note, item))
+    report(path, item, changed=before != after)
+
+
+def run_show(vault, slug, path, rest):
+    parser("show").parse_args(rest)
+    try:
+        sys.stdout.write(worklog.read_note(path))
+    except (OSError, ValueError) as error:
+        fail(f"{path}: {error}")
+
+
+def run_decide(vault, slug, path, rest):
+    arguments = parser("decide")
+    arguments.add_argument("question")
+    arguments.add_argument("--options", nargs="+", default=[])
+    arguments.add_argument("--recommend")
+    arguments.add_argument("--source")
+    arguments.add_argument("--date")
+    given = arguments.parse_args(rest)
+    day, _ = worklog.entry_time(given.date, None)
+    question = as_sentence(worklog.single_line(given.question, "question"))
+    line = decision_line(question, given.options, given.recommend, given.source, day)
+    before, after = edit_note(vault, path, lambda note: add_decision(note, day, question, line))
+    decision = same_question(note_decisions(after), question)
+    if decision is None:
+        fail(f"bug: the decision is not in {path} after the write", code=EXIT_BUG)
+    report(path, f"decision {decision.number}: {decision.text}", changed=before != after)
+
+
+def run_decided(vault, slug, path, rest):
+    arguments = parser("decided")
+    arguments.add_argument("match")
+    arguments.add_argument("answer", nargs="+")
+    arguments.add_argument("--date")
+    arguments.add_argument("--time")
+    given = arguments.parse_args(rest)
+    answer = re.sub(r"^Jamie:\s*", "", worklog.single_line(" ".join(given.answer), "answer"))
+    answer = worklog.single_line(answer, "answer")
+    day, hhmm = worklog.entry_time(given.date, given.time)
+    try:
+        decision = find_decision(note_decisions(worklog.read_note(path)), given.match)
+    except ValueError as error:
+        fail(f"{path}: {error}. Nothing was written")
+
+    # The entry names this decision, so the locked write ticks this one or refuses.
+    tick = protected(lambda note: tick_decision(check_log_section(note), decision))
+    worklog.append_entry(
+        vault,
+        day,
+        hhmm,
+        f"decided: {decision_question(decision.text)} Jamie: {answer}",
+        slug,
+        project_edit=tick,
+        project_edit_by_hand=f"tick decision {decision.number} under {reader.DECISIONS_HEADING}",
+    )
+    print(f"ticked decision {decision.number}: {decision.text}")
+
+
+def run_new(vault, rest):
+    arguments = parser(COMMAND_NEW)
+    arguments.add_argument("slug")
+    slug = arguments.parse_args(rest).slug
+    if not worklog.PROJECT_SLUG.fullmatch(slug):
+        fail(f"{slug!r}: a slug is lowercase letters, digits and single hyphens")
+    if slug in COMMANDS or slug == COMMAND_NEW:
+        fail(f"{slug!r} is a subcommand name, so it can't be a slug")
+    folder = vault / "projects"
+    template = vault / "templates" / "project.md"
+    if not folder.is_dir():
+        fail(f"no projects folder at {folder}")
+    if not template.is_file():
+        fail(f"no template at {template}")
+    text = worklog.read_note(template)
+    try:
+        worklog.split_note(text)
+    except ValueError as error:
+        fail(f"{template}: {error}")
+
+    path = folder / f"{slug}.md"
+    try:
+        create_note(path, text, template.stat().st_mode & 0o777)
+    except FileExistsError:
+        fail(f"{path} already exists; `project {slug} show` prints it. Nothing was written")
+    except OSError as error:
+        fail(f"{path}: {error}. Nothing was written")
+    print(path)
+    print('Created from the template. Ask Jamie for its "Done when"; that line is his.')
+
+
+def create_note(path, text, mode):
+    """Write a new note whole, or raise FileExistsError and leave the one that is there.
+
+    It needs no lock: the link below either makes the note or changes nothing.
+    """
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".project-", suffix=".md")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+        os.chmod(temporary, mode)
+        # A hard link fails if the name is taken, where a rename would replace the note.
+        os.link(temporary, path)
+    finally:
+        os.unlink(temporary)
+
+
+def edit_note(vault, path, render, status_may_change=False):
+    """Apply `render` to the note under the vault lock. Returns the text before and after."""
+    render = protected(render, status_may_change)
+    lock = worklog.acquire_lock(vault)
+    try:
+        original = worklog.read_note(path)
+        updated = render(original)
+        if updated != original:
+            updated = worklog.write_note(path, original, updated, render)
+        return original, updated
+    except (OSError, ValueError) as error:
+        fail(f"{path}: {error}. Nothing was written")
+    finally:
+        lock.close()
+
+
+def protected(render, status_may_change=False):
+    """`render`, refusing a result that changes a part of the note this command must never write."""
+    keys = [key for key in PROTECTED_KEYS if key != "status" or not status_may_change]
+
+    def render_protected(note):
+        updated = render(note)
+        if protected_parts(updated, keys) != protected_parts(note, keys):
+            fail(
+                "bug: the edit would change a part of the note that is Jamie's or "
+                "/start-day's. Nothing was written",
+                code=EXIT_BUG,
+            )
+        return updated
+
+    return render_protected
+
+
+def protected_parts(note, keys):
+    frontmatter, body = worklog.split_note(note)
+    fields = frontmatter.split("\n")
+    parts = [fields[first:end] for key in keys for first, end in field_spans(fields, key)]
+    lines = body.split("\n")
+    for index, line in enumerate(lines):
+        if line.strip() not in PROTECTED_HEADINGS:
+            continue
+        end = next(
+            (i for i in range(index + 1, len(lines)) if lines[i].startswith("## ")), len(lines)
+        )
+        parts.append("\n".join(lines[index:end]).rstrip())
+    return parts
+
+
+def report(path, line, changed):
+    print(path)
+    print(line if changed else f"{line}\nAlready there; nothing changed.")
+
+
+def set_field(note, key, value):
+    """The note with frontmatter `key` set to `value`, which is already valid YAML."""
+    frontmatter, body = worklog.split_note(note)
+    fields = frontmatter.split("\n")
+    spans = field_spans(fields, key)
+    if not spans:
+        return worklog.join_note(f"{frontmatter}{key}: {value}\n", body)
+    if len(spans) > 1:
+        raise ValueError(f"the frontmatter has {len(spans)} `{key}` lines")
+    first, end = spans[0]
+    current = fields[first][len(key) + 1 :].strip()
+    quote_is_open = current[:1] in ("'", '"') and (len(current) < 2 or current[-1] != current[0])
+    if end - first > 1 or current[:1] in ("|", ">") or quote_is_open:
+        raise ValueError(f"`{key}` in the frontmatter is not a plain one-line value")
+    fields[first] = f"{key}: {value}"
+    return worklog.join_note("\n".join(fields), body)
+
+
+def field_spans(fields, key):
+    """Index ranges of `key` in the frontmatter: its line, and any lines its value runs on to."""
+    spans = []
+    for first, line in enumerate(fields):
+        if not line.startswith(f"{key}:"):
+            continue
+        end = first + 1
+        while end < len(fields) and FIELD_CONTINUATION.match(fields[end]):
+            end += 1
+        spans.append((first, end))
+    return spans
+
+
+def add_link(note, item):
+    frontmatter, body = worklog.split_note(note)
+    lines = body.split("\n")
+    if reader.section_bounds(lines, LINKS_HEADING) is None:
+        lines = insert_section(lines, len(lines), LINKS_HEADING)
+    first, end = reader.section_bounds(lines, LINKS_HEADING)
+    if any(line.strip() == item for line in lines[first:end]):
+        return note
+    return worklog.join_note(frontmatter, "\n".join(append_to_section(lines, first, end, item)))
+
+
+def add_decision(note, day, question, line):
+    """The note with the decision appended and `moved` brought up to `day`."""
+    frontmatter, body = worklog.split_note(note)
+    lines = with_decisions_section(body.split("\n"))
+    if same_question(reader.read_decisions(lines), question) is not None:
+        return note
+    first, end = reader.section_bounds(lines, reader.DECISIONS_HEADING)
+    lines = append_to_section(lines, first, end, line)
+    return worklog.join_note(worklog.set_moved(frontmatter, day), "\n".join(lines))
+
+
+def with_decisions_section(lines):
+    """The body lines with a ## Decisions section, added after ## Now when there is none."""
+    if reader.section_bounds(lines, reader.DECISIONS_HEADING) is not None:
+        return lines
+    now = reader.section_bounds(lines, NOW_HEADING)
+    if now is not None:
+        return insert_section(lines, now[1], reader.DECISIONS_HEADING)
+    later = [reader.section_bounds(lines, heading) for heading in (LOG_HEADING, LINKS_HEADING)]
+    headings = [bounds[0] - 1 for bounds in later if bounds is not None]
+    return insert_section(lines, min(headings, default=len(lines)), reader.DECISIONS_HEADING)
+
+
+def insert_section(lines, index, heading):
+    """The lines with an empty `heading` section before `index`, set off by blank lines."""
+    before = lines[:index] if any(line.strip() for line in lines[:index]) else []
+    gap = [""] if before and before[-1].strip() else []
+    return before + gap + [heading, ""] + lines[index:]
+
+
+def append_to_section(lines, first, end, item):
+    """The lines with `item` after the last filled line of the section at [first, end)."""
+    section = lines[first:end]
+    filled = [index for index, line in enumerate(section) if line.strip()]
+    if filled:
+        section.insert(filled[-1] + 1, item)
+    else:
+        section = ["", item]
+    if section[-1].strip():
+        section.append("")
+    return lines[:first] + section + lines[end:]
+
+
+def decision_line(question, options, recommend, source, day):
+    parts = [question]
+    choices = [worklog.single_line(option, "option").rstrip(".;") for option in options]
+    if choices:
+        parts.append(f"Options: {'; '.join(choices)}.")
+    if recommend is not None:
+        parts.append(f"Recommend: {as_sentence(worklog.single_line(recommend, 'recommendation'))}")
+    if source is not None:
+        parts.append(f"Source: {as_sentence(worklog.single_line(source, 'source'))}")
+    parts.append(f"({day.day} {day:%b})")
+    return "- [ ] " + " ".join(parts)
+
+
+def as_sentence(text):
+    return text if text[-1] in ".?!" else f"{text}."
+
+
+def decision_question(text):
+    """A decision's text without the options, recommendation, source and date after the question."""
+    detail = DECISION_DETAIL.search(text)
+    if detail is None or detail.start() == 0:
+        return text
+    return text[: detail.start()]
+
+
+def note_decisions(note):
+    _, body = worklog.split_note(note)
+    return reader.read_decisions(body.split("\n"))
+
+
+def same_question(decisions, question):
+    wanted = " ".join(question.casefold().split())
+    for decision in decisions:
+        if decision.is_open and " ".join(decision.text.casefold().split()).startswith(wanted):
+            return decision
+    return None
+
+
+def find_decision(decisions, match):
+    """The one open decision that `match` names, by number or by text. Refuses a guess."""
+    opened = [decision for decision in decisions if decision.is_open]
+    if not opened:
+        raise ValueError("it has no open decisions")
+    listing = "".join(f"\n  {decision.number}. {decision.text}" for decision in opened)
+    numbered = [d for d in decisions if match.isdecimal() and d.number == int(match)]
+    if numbered and numbered[0].is_open:
+        return numbered[0]
+    if numbered:
+        raise ValueError(f"decision {match} is already answered. Still open:{listing}\n")
+    found = [decision for decision in opened if match.casefold() in decision.text.casefold()]
+    if len(found) == 1:
+        return found[0]
+    if not found:
+        raise ValueError(f"no open decision matches {match!r}. Open:{listing}\n")
+    candidates = "".join(f"\n  {decision.number}. {decision.text}" for decision in found)
+    raise ValueError(
+        f"{match!r} matches {len(found)} open decisions, so it is ambiguous. "
+        f"Give a number, or text only one of them has:{candidates}\n"
+    )
+
+
+def tick_decision(note, expected):
+    frontmatter, body = worklog.split_note(note)
+    lines = body.split("\n")
+    current = [d for d in reader.read_decisions(lines) if d.number == expected.number]
+    if not current or not current[0].is_open or current[0].text != expected.text:
+        raise ValueError(f"decision {expected.number} changed while the command ran")
+    index = current[0].line_index
+    lines[index] = lines[index].replace("[ ]", "[x]", 1)
+    return worklog.join_note(frontmatter, "\n".join(lines))
+
+
+def check_log_section(note):
+    """The note unchanged, or ValueError when its ## Log can't be told apart."""
+    _, body = worklog.split_note(note)
+    reader.section_bounds(body.split("\n"), LOG_HEADING)
+    return note
+
+
+COMMANDS = {
+    "log": run_log,
+    "next": run_next,
+    "decide": run_decide,
+    "decided": run_decided,
+    "waiting": run_waiting,
+    "link": run_link,
+    "show": run_show,
+    "status": run_status,
+}
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

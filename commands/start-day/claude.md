@@ -2,17 +2,20 @@
 
 Morning briefing command. Run through each step below in order, then present a summary to the user.
 
-## Step 1: Create today's daily note
+## Step 1: Create today's two daily notes
 
-The daily file lives at `~/workspace/vault/daily/YYYY/MM/YYYY-MM-DD.md`. Use `date` to get the current date.
+Each day has two notes with the same path under two vaults. Use `date` to get the current date.
 
-If today's file does not exist, create the month directory (`mkdir -p`) and copy the template from `~/workspace/vault/templates/daily.md`, replacing `{{time}}` with the current `HH:MM`.
+- **Work note:** `~/workspace/work-vault/daily/YYYY/MM/YYYY-MM-DD.md`, from `~/workspace/work-vault/templates/daily.md`. Holds `## Projects`, `#work` todos, the work `## Journal`, `## Tomorrow` and the work `## Worklog`. It stays on the work laptop.
+- **Personal note:** `~/workspace/vault/daily/YYYY/MM/YYYY-MM-DD.md`, from `~/workspace/vault/templates/daily.md`. Holds `## Everyday`, `## Workout`, `#life` and `#side-projects` todos, the personal `## Journal`, `## Flashcards`, `## Tomorrow` and the personal `## Worklog`. This vault syncs to Jamie's non-work devices, so nothing about work goes in it.
 
-If the template is missing (e.g. the vault is still syncing on a new machine), create the file with empty `## Workout`, `## Todos`, `## Tomorrow`, `## Journal` and `## Worklog` sections instead, and mention it in the briefing.
+For each note that doesn't exist, create the month directory (`mkdir -p`) and copy its vault's template, replacing `{{time}}` with the current `HH:MM`. If a template is missing, create the note with that vault's empty sections instead, and mention it in the briefing. If a note already exists, note that and move on.
 
-If it already exists, note that and move on.
+Then check for work content that has leaked into the personal vault: a `projects/` folder in `~/workspace/vault`, a `## Projects` section or `#work` todos in the newest personal notes, or worklog entries about SALP work. Move anything you find to the matching place in the work vault (the same day's work note, or `~/workspace/work-vault/projects/`) and say so in the briefing.
 
 ## Step 2: Pull forward yesterday's "Tomorrow" items
+
+Do this in each vault separately: a work note's Tomorrow items go to today's work note, a personal note's to today's personal note.
 
 Find the most recent daily note before today (check yesterday first, then go back up to 7 days). Read its `## Tomorrow` section.
 
@@ -22,9 +25,11 @@ If the previous day's Tomorrow section is empty or the file doesn't exist, skip 
 
 ## Step 3: Carry forward open todos
 
+Do this in each vault separately, so work todos stay in the work vault and `#life` todos in the personal vault. If an item's tag puts it in the other vault, move it there.
+
 Each note's `## Todos` is a snapshot of the list on that day. Jamie ticks or deletes items in the newest note only, so older notes still show those items as open. Do not merge the open items from several notes: that brings back everything he finished or dropped since. On 16 Nov it put six items ticked on 15 Nov back on the list, because 14 Nov still had them open.
 
-1. Find the baseline: the newest note before today, going back up to 7 days, that start-day filled in. Its `## Worklog` has an entry beginning `starting the day` (one older run wrote `start-day.`). A note without that entry was made from the bare template by an evening capture or a worklog entry, and holds only what was added that day.
+1. Find the baseline: the newest note before today, going back up to 7 days, that start-day filled in. Its work note's `## Worklog` has an entry beginning `starting the day` (one older run wrote `start-day.`). Use the same date as the baseline in both vaults. A note without that entry was made from the bare template by an evening capture or a worklog entry, and holds only what was added that day.
 2. Carry forward the baseline's unchecked `- [ ]` items.
 3. Add the unchecked items from any notes newer than the baseline. Skip the template's empty `- [ ] ` placeholder and anything already carried. Ignore notes older than the baseline: the baseline already settled everything in them.
 4. If no note in the window has the entry, use the newest note with real todos as the baseline and say so in the briefing.
@@ -33,19 +38,38 @@ Match items on their text after the checkbox, and add them to today's `## Todos`
 
 ## Step 3.5: Check whether yesterday's /end-day ran
 
-Look at the most recent daily note before today (the same one from Step 2). If `- [ ] /end-day` in its `## Everyday` section is still unticked, Jamie skipped `/end-day` — and he has explicitly asked to be told off for this. Include a short, genuine scolding in the briefing (one or two sentences, pointed but good-humoured) reminding him the 5pm reminder exists for a reason. If several recent days in a row have it unticked, say so — the streak is part of the telling-off.
+Look at the most recent personal daily note before today. If `- [ ] /end-day` in its `## Everyday` section is still unticked, Jamie skipped `/end-day` — and he has explicitly asked to be told off for this. Include a short, genuine scolding in the briefing (one or two sentences, pointed but good-humoured) reminding him the 5pm reminder exists for a reason. If several recent days in a row have it unticked, say so — the streak is part of the telling-off.
 
 If it's ticked, skip this silently.
 
 ## Step 3.6: Today's workout
 
-Read the Weekly Template table in `~/workspace/vault/evergreen/workout-plan.md` and find today's weekday. If the plan's `## This week` section has an entry for today, use that instead: it overrides the template for the current week. On Mondays, clear the previous week's entries from it. Write the session under today's `## Workout` section as a checkbox, e.g. `- [ ] Push + Run (2km)`. For a run, add today's distance from the plan's Running table, counting weeks from its **Started** date, e.g. `- [ ] Run (easy): 3 km`. On a rest day write `Rest day` with no checkbox. If the note predates the section, add `## Workout` after `## Everyday` first. Don't write a second line if the section already has one.
+Read the Weekly Template table in `~/workspace/vault/evergreen/workout-plan.md` and find today's weekday. If the plan's `## This week` section has an entry for today, use that instead: it overrides the template for the current week. On Mondays, clear the previous week's entries from it. Write the session under the personal note's `## Workout` section as a checkbox, e.g. `- [ ] Push + Run (2km)`. For a run, add today's distance from the plan's Running table, counting weeks from its **Started** date, e.g. `- [ ] Run (easy): 3 km`. On a rest day write `Rest day` with no checkbox. If the note predates the section, add `## Workout` after `## Everyday` first. Don't write a second line if the section already has one.
 
 For a gym session, copy that session's lines from the plan's `## Next targets` section as tab-indented sub-bullets under the checkbox (exercise, weight, sets x reps), so Jamie has the numbers on his phone in the gym. Put the same numbers in the briefing.
 
 Then check how the week is going. Read the `## Workout` sections of this week's earlier daily notes (Monday to yesterday) and count the ticked sessions against the planned ones. Also look at the most recent week before this one: if the same session was skipped both weeks, say so (Full Body was skipped two weeks running in March).
 
 Briefing line: today's session, then the week so far, e.g. "Full Body today. This week: Push ✓, Pull ✗, Legs + Run ✓." Skip the week summary if no earlier notes this week have a `## Workout` section.
+
+## Step 3.7: Morning project review
+
+Jamie runs his work as projects, one note each in `~/workspace/work-vault/projects/`. The frontmatter holds `status`, `priority`, `due`, `people`, `next`, `waiting_on` and `moved`, and the body has `## Done when`, `## Now`, `## Decisions`, `## Log` and `## Links`. The point of the review is that no active project goes quiet without Jamie choosing that, and that nothing waits on him unseen. `## Todos` stays for one-off tasks and life admin, so don't put project work there.
+
+Agents in other sessions keep the notes current with the `project` command (`project --help`): Log lines, `next`, `waiting_on`, links and open decisions. Use it for every change you make in this step too, except `## Now`, which only this step writes.
+
+1. Run `projects --decisions`. It lists every open decision across the active projects, grouped by project and numbered. They go first in the Projects briefing, each with its options and recommendation, so Jamie can answer them in one reply. When he answers one, run `project <slug> decided <number> "his answer"` with his words: it ticks the decision and logs the answer.
+2. Run `projects`. It lists the active projects, most urgent first, and flags them `OVERDUE`, `DUE SOON` (within 7 days), `STALE` (nothing moved for two working days or more), `WAITING` and `DECISIONS n`.
+3. Run `project-activity`. It lists Jamie's pull requests and his coding agent sessions since the previous working day, with each session's first ask and last reply. Match them to projects, reading a note with `project <slug> show` when the summary isn't enough, and draft suggested updates:
+   - **Agent-owned fields:** a `next` that is already done (the PR it names merged, the thing it asks for happened), a `waiting_on` that cleared, plan or PR links missing from `## Links`, outcomes missing from the Log, and anything a session's last reply left for Jamie to decide that isn't under `## Decisions`.
+   - **Jamie's fields:** a due date that has passed or a Done when that has been met, a project that looks finished or idle enough to park, and work that fits no project and might be a new one.
+   Don't write any of it yet. The suggestions go in the briefing, and you apply the ones Jamie agrees to with `project <slug> next`, `waiting`, `link`, `log` and `decide`. If `project-activity` fails, say so in the briefing and carry on.
+4. Count the projects that had activity in step 3 but no note update: a pull request or session matched the project, and its `moved` is still earlier than that activity. Give the count and the names in one briefing line, e.g. "Notes behind the work: 3 of 7 projects with activity (alerts, recon, monorepo)." This is a one-week check of whether agents use the `project` command. Delete this item, and its line in the briefing, after Mon 30 Nov 2026.
+5. Rewrite `## Now` where the Log has moved past it. Only this step writes `## Now`: agents elsewhere log through `project` and leave it alone. A project needs a rewrite when its Log has a line dated on or after the baseline date from Step 3 (the last day start-day ran). Its `moved` date in the `projects` listing shows that without opening the note. For each one, read the note with `project <slug> show` and write `## Now` afresh from the Log: the current state in a few sentences. Rewrite, don't append, because the Log holds the history. Pass the text through the `debuzz` skill in `vault` mode and save what comes back verbatim, replacing only the lines under `## Now`. Skip a project whose new Log lines change nothing about its state, and rewrite one whose `## Now` plainly contradicts its Log even if the dates say otherwise. If `agy` is unavailable, save the text as written and say so in the briefing.
+6. Pick today's moves: every project that is P1, `OVERDUE`, `DUE SOON` or `STALE`, plus a chase for each `WAITING` one. Take the action from the project's `next`, or from your suggested `next` when step 3 found the current one already done. If `next` is empty, the move is to set it.
+7. Write them under the work note's `## Projects` section, one line each: `- [ ] [[slug]]: action (reason)`, where the reason is the flag in plain words, e.g. `(due Fri)`, `(stale, 4 working days)` or `(chase the vendor)`. P1s with no flag need no reason. If the note lacks the section, add `## Projects` at the top. Don't add a second line for a project that already has one.
+
+Briefing, in this order: the open decisions from step 1, grouped by project; the summary line from `projects`; today's moves; one line naming the active projects that need nothing today; one line naming the projects whose `## Now` you rewrote; the count from step 4; then the suggested updates from step 3, grouped by project, with Jamie's fields marked as his to decide.
 
 ## Step 4: Fetch today's calendar
 
@@ -81,7 +105,7 @@ Skip anything that's clearly noise (automated notifications, marketing, CI alert
 
 ### 5c: Create todos
 
-For each **Today** and **This week** item, add a `- [ ]` todo to today's daily note under `## Todos`. Prefix with `[email]` so they're easy to spot. Include the sender and a short description, e.g.:
+For each **Today** and **This week** item, add a `- [ ]` todo under `## Todos` in today's work note (the inbox is the work account), ending `#work`. Prefix with `[email]` so they're easy to spot. Include the sender and a short description, e.g.:
 
 ```
 - [ ] [email] Reply to Alice re: Q2 budget review (deadline today)
@@ -116,7 +140,7 @@ Run these in parallel where possible to keep things fast.
 
 ## Step 8: Write a worklog entry
 
-Append it with `worklog-append` (it stamps the time and matches the day's style), e.g.:
+Append it with `worklog-append` (it writes to the work note, stamps the time and matches the day's style), e.g.:
 
 ```
 worklog-append 'starting the day. N meetings today, M repos with uncommitted work.'
@@ -142,6 +166,9 @@ After all steps are complete, present a formatted summary to the user:
 ### End-day check
 [scolding if yesterday's /end-day is unticked; omit section entirely if it ran]
 
+### Projects
+[open decisions first, grouped by project, from `projects --decisions`; then the summary line from `projects`, today's moves, the projects that need nothing today, the projects whose `## Now` was rewritten, the count of projects with activity but no note update, and suggested project updates from PRs and agent sessions]
+
 ### Todos pulled forward
 [items from yesterday's Tomorrow section, if any]
 
@@ -166,8 +193,8 @@ After all steps are complete, present a formatted summary to the user:
 ### cass
 [index status: healthy/rebuilt, conversation count]
 
-### Daily note
-[created / already existed]
+### Daily notes
+[work and personal: created / already existed, and any leaked work content moved]
 ```
 
 Keep it clean and scannable. The user wants to glance at this and know what their day looks like.
