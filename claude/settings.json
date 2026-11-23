@@ -16,7 +16,7 @@
       "~/workspace/repos-workspaces"
     ]
   },
-  "model": "opus",
+  "model": "fable",
   "enabledPlugins": {
     "swift-lsp@claude-plugins-official": true,
     "gopls-lsp@claude-plugins-official": true,
@@ -52,13 +52,13 @@
       "effortLevel": "medium"
     },
     "claude-opus-5-5": {
-      "effortLevel": "xhigh"
+      "effortLevel": "medium"
     },
     "claude-fable-5-1": {
       "effortLevel": "high"
     },
     "claude-fable-5-2": {
-      "effortLevel": "medium"
+      "effortLevel": "xhigh"
     }
   },
   "fastMode": true,
