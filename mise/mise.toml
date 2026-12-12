@@ -25,7 +25,8 @@ tflint = "0.64.0"
 redis = "latest"
 
 # agents
-codex = "0.163.0"
+codex = "0.177.1"
+opencode = "2.4.6"
 "npm:@google/gemini-cli" = "0.64.0"
 "npm:@googleworkspace/cli" = "0.18.1"
 "npm:@readwise/cli" = "latest"
