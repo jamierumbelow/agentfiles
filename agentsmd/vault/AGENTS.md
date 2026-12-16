@@ -2,7 +2,7 @@ This is Jamie's personal Obsidian vault: personal notes, writing, the daily jour
 
 ## Work content never goes here
 
-This vault syncs to Jamie's non-work devices through Obsidian Sync. Work content lives in the work vault at `~/workspace/work-vault`, which stays on the work laptop: project notes, the work worklog, work todos, and anything about SALP, its code, systems, people, counterparties, positions or numbers. Never write work content into this vault, even when the conversation started here, and never copy or link it back in. `worklog-append` writes to the work vault unless given `--personal`, and refuses to fall back here while `.work-vault-required` exists at this vault's root; don't remove that file.
+This vault syncs to Jamie's non-work devices through Obsidian Sync. It is also a git repo, pushed to a private GitHub repo by the Obsidian Git plugin, which commits, pulls, and pushes every ten minutes while the vault is open in Obsidian; leave the committing to the plugin unless Jamie asks. Work content lives in the work vault at `~/workspace/work-vault`, which stays on the work laptop: project notes, the work worklog, work todos, and anything about SALP, its code, systems, people, counterparties, positions or numbers. Never write work content into this vault, even when the conversation started here, and never copy or link it back in. `worklog-append` writes to the work vault unless given `--personal`, and refuses to fall back here while `.work-vault-required` exists at this vault's root; don't remove that file.
 
 The one exception is Jamie's own words: if he writes about work in this vault's `## Journal`, leave it verbatim.
 

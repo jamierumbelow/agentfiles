@@ -2,7 +2,7 @@ This is Jamie's work Obsidian vault for SALP: project notes, the work side of ea
 
 ## It stays on the work laptop
 
-This vault holds firm information, so it must never sync to Jamie's personal devices. Don't connect it to Obsidian Sync (the Sync core plugin is off in `.obsidian/core-plugins.json`; keep it off), don't move or copy anything from it into the personal vault at `~/workspace/vault` (which does sync), and don't link out to personal notes in a way that needs their content copied here.
+This vault holds firm information, so it must never sync to Jamie's personal devices. Don't connect it to Obsidian Sync (the Sync core plugin is off in `.obsidian/core-plugins.json`; keep it off), don't move or copy anything from it into the personal vault at `~/workspace/vault` (which does sync), and don't link out to personal notes in a way that needs their content copied here. The personal vault is also a git repo pushed to GitHub; this one is not. Don't run `git init` here, add a remote, or install the Obsidian Git plugin in it.
 
 The personal vault keeps the personal side of each day: `## Everyday`, `## Workout`, the personal `## Journal`, `## Flashcards`, `#life` todos and the personal worklog. Its rules are in its own AGENTS.md.
 
