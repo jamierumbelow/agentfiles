@@ -7,11 +7,11 @@ Morning briefing command. Run through each step below in order, then present a s
 Each day has two notes with the same path under two vaults. Use `date` to get the current date.
 
 - **Work note:** `~/workspace/work-vault/daily/YYYY/MM/YYYY-MM-DD.md`, from `~/workspace/work-vault/templates/daily.md`. Holds `## Projects`, `#work` todos, the work `## Journal`, `## Tomorrow` and the work `## Worklog`. It stays on the work laptop.
-- **Personal note:** `~/workspace/vault/daily/YYYY/MM/YYYY-MM-DD.md`, from `~/workspace/vault/templates/daily.md`. Holds `## Everyday`, `## Workout`, `#life` and `#side-projects` todos, the personal `## Journal`, `## Flashcards`, `## Tomorrow` and the personal `## Worklog`. This vault syncs to Jamie's non-work devices, so nothing about work goes in it.
+- **Personal note:** `~/workspace/vault/daily/YYYY/MM/YYYY-MM-DD.md`, from `~/workspace/vault/templates/daily.md`. Holds `## Everyday`, `## Workout`, `#life` and `#side-projects` todos, the personal `## Journal`, `## Flashcards`, `## Tomorrow` and the personal `## Worklog`. This vault syncs to Jamie's non-work devices and is pushed to a private GitHub repo, so nothing about work goes in it.
 
 For each note that doesn't exist, create the month directory (`mkdir -p`) and copy its vault's template, replacing `{{time}}` with the current `HH:MM`. If a template is missing, create the note with that vault's empty sections instead, and mention it in the briefing. If a note already exists, note that and move on.
 
-Then check for work content that has leaked into the personal vault: a `projects/` folder in `~/workspace/vault`, a `## Projects` section or `#work` todos in the newest personal notes, or worklog entries about SALP work. Move anything you find to the matching place in the work vault (the same day's work note, or `~/workspace/work-vault/projects/`) and say so in the briefing.
+Then check for work content that has leaked into the personal vault: a `projects/` folder in `~/workspace/vault`, a `## Projects` section or `#work` todos in the newest personal notes, or worklog entries about SALP work. Move anything you find to the matching place in the work vault (the same day's work note, or `~/workspace/work-vault/projects/`) and say so in the briefing. The personal vault is a git repo that the Obsidian Git plugin pushes to GitHub, so also check whether what you moved had already been committed (`git -C ~/workspace/vault log --oneline -- <path>`). If it had, say that in the briefing too: it is still in the repo's history, and rewriting that history waits for Jamie's say-so.
 
 ## Step 2: Pull forward yesterday's "Tomorrow" items
 
@@ -25,7 +25,13 @@ If the previous day's Tomorrow section is empty or the file doesn't exist, skip 
 
 ## Step 3: Carry forward open todos
 
-Do this in each vault separately, so work todos stay in the work vault and `#life` todos in the personal vault. If an item's tag puts it in the other vault, move it there.
+Do this in each vault separately, so work todos stay in the work vault and `#life` and `#side-projects` todos in the personal vault. An item in the wrong vault moves, but the two directions have different rules, because the personal vault leaves this laptop and the work vault must not:
+
+- **Into the work vault:** move any item in the personal note that is tagged `#work`, or that is about SALP, its systems, people or counterparties whatever its tag.
+- **Into the personal vault:** move an item from the work note only when Jamie has tagged it `#life` or `#side-projects` and nothing in it names the firm, its systems, people or counterparties. If it does name them, leave it in the work note and say so in the briefing. Don't move an untagged or `#work` item across on your own judgement that it is personal; he retags the ones he wants moved.
+- Give an untagged item the tag of the vault it sits in.
+
+List every item you moved in the briefing.
 
 Each note's `## Todos` is a snapshot of the list on that day. Jamie ticks or deletes items in the newest note only, so older notes still show those items as open. Do not merge the open items from several notes: that brings back everything he finished or dropped since. On 16 Nov it put six items ticked on 15 Nov back on the list, because 14 Nov still had them open.
 
@@ -172,7 +178,7 @@ After all steps are complete, present a formatted summary to the user:
 [items from yesterday's Tomorrow section, if any]
 
 ### Todos carried forward
-[count carried from the baseline note, plus any items picked up from newer template-only notes]
+[count carried in each vault from the baseline note, plus any items picked up from newer template-only notes, and any item moved between vaults]
 
 ### Email
 [N new messages since yesterday]
