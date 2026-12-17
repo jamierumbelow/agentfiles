@@ -16,7 +16,6 @@
       "~/workspace/repos-workspaces"
     ]
   },
-  "model": "fable",
   "enabledPlugins": {
     "swift-lsp@claude-plugins-official": true,
     "gopls-lsp@claude-plugins-official": true,
